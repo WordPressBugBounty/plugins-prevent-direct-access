@@ -3,7 +3,7 @@
 Plugin Name: Prevent Direct Access
 Plugin URI: https://preventdirectaccess.com
 Description: Prevent Direct Access provides a simple solution to prevent Google and AI bot indexing as well as the public from accessing your files without permission. This plugin is required for our Gold version to work properly.
-Version: 2.8.9.1
+Version: 2.8.9.2
 Author: BWPS
 Author URI: https://preventdirectaccess.com
 Tags: files, management
@@ -25,7 +25,7 @@ define('PDA_DOWNLOAD_PAGE', 'https://preventdirectaccess.com/pricing/?utm_source
 define('PDA_SIDEBAR_API', 'https://preventdirectaccess.com/wp-json/pda-fss/v1/content');
 define('PDA_PRICING_PAGE', 'https://preventdirectaccess.com/pricing/?utm_source=user-website&utm_medium=%s&utm_campaign=%s');
 define('PDA_TEXTDOMAIN', 'prevent-direct-access');
-define('PDAF_VERSION', '2.8.9.1');
+define('PDAF_VERSION', '2.8.9.2');
 define('PDA_LITE_BASE_URL', plugin_dir_url(__FILE__));
 define('PDA_LITE_BASE_DIR', plugin_dir_path(__FILE__));
 define('PDA_LITE_PLUGIN_BASE_NAME', plugin_basename( __FILE__ ) );
@@ -389,9 +389,9 @@ class Pda_Admin
         $newRule .= "# Prevent Direct Access Rewrite Rules" . PHP_EOL;
         $newRule .= "RewriteRule private/([a-zA-Z0-9]+)$ " . $downloadFileRedirect;
         $newRule .= "RewriteCond %{REQUEST_FILENAME} -s" . PHP_EOL;
-        $newRule .= "RewriteCond %{HTTP_USER_AGENT} !facebookexternalhit/[0-9]" . PHP_EOL;
-        $newRule .= "RewriteCond %{HTTP_USER_AGENT} !Twitterbot/[0-9]" . PHP_EOL;
-        $newRule .= "RewriteCond %{HTTP_USER_AGENT} !Googlebot/[0-9]" . PHP_EOL;
+        // Security: do not exempt crawler User-Agents from the protection gate. The
+        // User-Agent header is attacker-controlled, so exempting it let anyone
+        // download protected files by spoofing a crawler (CWE-862).
 
         $directAccessPath = str_replace(trailingslashit(site_url()), '', 'index.php') . "?{$endpoint}=$1&is_direct_access=true&file_type=$2 [QSA,L]" . PHP_EOL;
         // eg. RewriteRule wp-content/uploads(/[a-zA-Z_\-\s0-9\.]+)+\.([a-zA-Z0-9]+)$ index.php?pre_dir_acc_61co625547=$1&is_direct_access=true&file_type=$2 [QSA,L]
@@ -850,16 +850,12 @@ class Pda_Admin
      */
     function pda_custom_robots_txt( $output )
     {
-        $repository      = new PDA_Repository;
-        $protected_posts = $repository->get_protected_post();
-        $rules           = "Disallow: /wp-includes/" . PHP_EOL . "Disallow: /wp-content/plugins/" . PHP_EOL;
-        foreach ( $protected_posts as $post ) {
-            $post_link = str_replace(site_url(), '', get_permalink($post));
-            $url       = str_replace(site_url(), '', wp_get_attachment_url($post->ID));
-            $rules     .= "Disallow: $post_link" . PHP_EOL;
-            $rules     .= "Disallow: $url" . PHP_EOL;
-        }
-        $output .= $rules . PHP_EOL;
+        // Disallow the whole protected folder so protected file names and paths are not disclosed publicly.
+        $upload      = wp_upload_dir();
+        $upload_path = untrailingslashit((string) wp_parse_url($upload['baseurl'], PHP_URL_PATH));
+        $rules       = "Disallow: /wp-includes/" . PHP_EOL . "Disallow: /wp-content/plugins/" . PHP_EOL;
+        $rules      .= "Disallow: " . $upload_path . "/_pda/" . PHP_EOL;
+        $output     .= $rules . PHP_EOL;
 
         return $output;
     }

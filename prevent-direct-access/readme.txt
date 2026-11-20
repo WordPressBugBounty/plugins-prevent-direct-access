@@ -3,8 +3,8 @@ Contributors: gaupoit, rexhoang, wpdafiles, buildwps
 Tags: folder protection, protection, downloads, uploads, copy protection
 Requires at least: 4.7
 Requires PHP: 7.0
-Tested up to: 7.1
-Stable tag: 2.8.9.1
+Tested up to: 7.1.5
+Stable tag: 2.8.9.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -158,6 +158,10 @@ The Lite version of this plugin only supports Apache, Nginx, and IIS single site
 8. Once your file is protected, it’ll have a red border.
 
 == Changelog ==
+
+= 2.8.9.2 Nov 20, 2026 =
+* [BugFix]  Fixed an issue that allowed protected files to be accessed on Apache servers using crawler User-Agent headers.
+* [BugFix] Ensured all protected-file requests undergo access-permission validation, regardless of User-Agent.
 
 = 2.8.9.1 Aug 27, 2026 =
 * [Compatibility] Confirmed compatibility with WordPress 7.1 and tested the plugin with the latest WordPress version to ensure continued compatibility and stability.
