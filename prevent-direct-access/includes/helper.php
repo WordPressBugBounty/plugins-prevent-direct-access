@@ -126,7 +126,7 @@ class Pda_Helper {
 		$upload              = wp_upload_dir();
 		$upload_path         = str_replace( site_url( '/' ), '', $upload['baseurl'] );
 
-		$pattern            = self::mv_upload_dir( '(\/[A-Za-z0-9_@.\/&+-]+)+\.([A-Za-z0-9_@.\/&+-]+)$', true );
+		$pattern            = self::mv_upload_dir( '(\/.+)\.([^.\/]+)$', true );
 		$old_protected_path = "$upload_path$pattern";
 
 		$original_rules = array(
@@ -163,7 +163,7 @@ class Pda_Helper {
 		                    <action type="Rewrite" url="index.php?pda_v3_pf={R:1}" appendQueryString="false" />
 		                </rule>
 		                <rule name="Imported Rule 2" stopProcessing="true">
-		                    <match url="wp-content/uploads/_pda(\/[A-Za-z0-9_@.\/&amp;+-]+)+\.([A-Za-z0-9_@.\/&amp;+-]+)$" ignoreCase="false" />
+		                    <match url="wp-content/uploads/_pda(\/.+)\.([^.\/]+)$" ignoreCase="false" />
 		                    <action type="Rewrite" url="index.php?pda_v3_pf={R:1}&amp;is_direct_access=true&amp;file_type={R:2}" appendQueryString="true" />
 		                </rule>
 		                <!-- END - Prevent Direct Access Lite rules - END -->

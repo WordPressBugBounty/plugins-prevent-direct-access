@@ -4,7 +4,7 @@ Tags: folder protection, protection, downloads, uploads, copy protection
 Requires at least: 4.7
 Requires PHP: 7.0
 Tested up to: 7.1.5
-Stable tag: 2.8.9.2
+Stable tag: 2.8.9.3
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -159,8 +159,16 @@ The Lite version of this plugin only supports Apache, Nginx, and IIS single site
 
 == Changelog ==
 
+= 2.8.9.3 Dec 07, 2026 =
+* [Security] Fixed unauthorized access to protected files with non-ASCII (Unicode) characters in their filenames by updating the rewrite rules for Apache, nginx and IIS.
+* [Security] Strengthened file path validation to prevent unauthorized access to protected files.
+* [BugFix] Fixed an issue where protected file paths were not fully validated before file access.
+* [Improvement] Automatically updates the Apache rewrite rule when required after a plugin update. nginx and IIS administrators are notified when manual server configuration changes are required.
+* [BugFix] Fixed an issue that caused unnecessary `.htaccess` rewrites on admin page loads.
+
+
 = 2.8.9.2 Nov 20, 2026 =
-* [BugFix]  Fixed an issue that allowed protected files to be accessed on Apache servers using crawler User-Agent headers.
+* [BugFix]  Fixed an issue that allowed protected files to be accessed on Apache servers using crawler User-Agent headers. (Issue discovered and reported by Respect.)
 * [BugFix] Ensured all protected-file requests undergo access-permission validation, regardless of User-Agent.
 
 = 2.8.9.1 Aug 27, 2026 =

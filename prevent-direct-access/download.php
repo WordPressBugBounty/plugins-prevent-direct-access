@@ -94,6 +94,10 @@ function check_file_is_prevented() {
 	$file_type = sanitize_text_field( wp_unslash( $_GET['file_type'] ) );
 
 	$original_file = "$file_name.$file_type";
+	// Security fix: truncate at '?' once, before lookup AND read, so both
+	// phases always operate on the identical string (previously the lookup
+	// truncated at '?' internally while the read used the untruncated value).
+	$original_file = strtok( $original_file, '?' );
 
 	$attachment_id = pda_free_get_attachment_id_from_url( $original_file );
 	$mime          = wp_check_filetype( $original_file );
@@ -557,9 +561,25 @@ function send_file_to_client( $file ) {
  */
 function get_full_file_path( $original_file ) {
 	$upload_base_dir = wp_upload_dir()['basedir'];
-	$file_path       = $upload_base_dir . "/_pda" . $original_file;
+	$pda_base_dir    = $upload_base_dir . "/_pda";
+	$file_path       = $pda_base_dir . $original_file;
 
-	return $file_path;
+	// Security fix: canonicalize and verify the resolved path is actually
+	// still inside the intended _pda directory. This is the real containment
+	// guarantee -- it catches traversal/escape regardless of how it was
+	// encoded or introduced upstream, not just a literal '../' pattern.
+	$real_base = realpath( $pda_base_dir );
+	$real_file = realpath( $file_path );
+
+	if ( false === $real_base || false === $real_file ) {
+		return false;
+	}
+
+	if ( $real_file !== $real_base && 0 !== strpos( $real_file, $real_base . DIRECTORY_SEPARATOR ) ) {
+		return false;
+	}
+
+	return $real_file;
 }
 
 /**
@@ -614,6 +634,9 @@ function file_not_found() {
 	} else {
 		header( "Location: " . get_site_url() . "/pda_404", true, 301 );
 	}
+	// Security fix: this function previously only sent a redirect header and
+	// returned, letting every caller keep executing as if the file existed.
+	exit;
 }
 
 /**

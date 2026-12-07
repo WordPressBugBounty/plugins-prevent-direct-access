@@ -3,7 +3,7 @@
 Plugin Name: Prevent Direct Access
 Plugin URI: https://preventdirectaccess.com
 Description: Prevent Direct Access provides a simple solution to prevent Google and AI bot indexing as well as the public from accessing your files without permission. This plugin is required for our Gold version to work properly.
-Version: 2.8.9.2
+Version: 2.8.9.3
 Author: BWPS
 Author URI: https://preventdirectaccess.com
 Tags: files, management
@@ -25,7 +25,7 @@ define('PDA_DOWNLOAD_PAGE', 'https://preventdirectaccess.com/pricing/?utm_source
 define('PDA_SIDEBAR_API', 'https://preventdirectaccess.com/wp-json/pda-fss/v1/content');
 define('PDA_PRICING_PAGE', 'https://preventdirectaccess.com/pricing/?utm_source=user-website&utm_medium=%s&utm_campaign=%s');
 define('PDA_TEXTDOMAIN', 'prevent-direct-access');
-define('PDAF_VERSION', '2.8.9.2');
+define('PDAF_VERSION', '2.8.9.3');
 define('PDA_LITE_BASE_URL', plugin_dir_url(__FILE__));
 define('PDA_LITE_BASE_DIR', plugin_dir_path(__FILE__));
 define('PDA_LITE_PLUGIN_BASE_NAME', plugin_basename( __FILE__ ) );
@@ -98,6 +98,9 @@ class Pda_Admin
         add_action('admin_notices', array( $this, 'admin_notices' ));
         add_action('init', array( $this, 'my_endpoint' ));
         add_action('admin_init', array( $this, 'check_htaccess_updated' ));
+        add_action('wp_loaded', array( $this, 'maybe_upgrade_rewrite_rules' ), 20);
+        add_action('admin_init', array( $this, 'handle_dismiss_rules_notice' ));
+        add_action('admin_notices', array( $this, 'rules_update_admin_notice' ));
         add_action('parse_query', array( $this, 'parse_query' ));
         add_action('wp_ajax_pda_subscribe', array( $this, 'pda_ajax_subscribe' ));
         add_action('admin_menu', array( $this, 'pda_add_settings_page' ));
@@ -162,6 +165,17 @@ class Pda_Admin
     public static function remove_options_when_uninstalling_plugin()
     {
         delete_option('pda_free_is_rewrite_rules');
+        self::remove_rules_options();
+    }
+
+    /**
+     * Remove the rewrite-rule migration state, retry marker and notice dismissal (both uninstall paths).
+     */
+    public static function remove_rules_options()
+    {
+        delete_option(self::RULES_STATE_OPTION);
+        delete_option(self::RULES_NOTICE_OPTION);
+        delete_transient(self::RULES_RETRY_TRANSIENT);
     }
 
     /**
@@ -290,7 +304,7 @@ class Pda_Admin
         }
 
         $updated_htaccess_success = get_option('updated_htaccess_success', false);
-        if ($updated_htaccess_success === true ) {
+        if ($updated_htaccess_success ) {
             return;
         }
 
@@ -298,6 +312,160 @@ class Pda_Admin
             flush_rewrite_rules(); // re-trigger mod_rewrite_rules
             add_option('updated_htaccess_success', true);
         }
+    }
+
+    /**
+     * Bump RULES_VERSION only when the generated server rules change. The routine below makes sure the
+     * Apache .htaccess carries the current protected-folder rule without waiting for an administrator.
+     */
+    const RULES_VERSION         = '2.8.9.3';
+    const RULES_STATE_OPTION    = 'pda_free_rules_state';
+    const RULES_RETRY_TRANSIENT = 'pda_free_rules_retry';
+    const RULES_NOTICE_OPTION   = 'pda_free_rules_notice_dismissed';
+    const PDA_RULE_PATTERN      = '(\/.+)\.([^.\/]+)$';
+
+    /**
+     * Fingerprint of the .htaccess file: rules version, modification time and size. Any change to the
+     * file (this plugin, another plugin, an older PDA version after a rollback, a restored backup)
+     * changes it and triggers a new verification. Plugin file timestamps play no part, so deployments
+     * that preserve or normalise timestamps cannot skip a required rule update.
+     */
+    private function htaccess_fingerprint( $file )
+    {
+        clearstatcache(true, $file);
+        if (! file_exists($file) ) {
+            return self::RULES_VERSION . '|0|0';
+        }
+
+        return self::RULES_VERSION . '|' . (int) filemtime($file) . '|' . (int) filesize($file);
+    }
+
+    /**
+     * Remember the verified state. ABSPATH is stored so a copy of the site in another directory
+     * verifies its own .htaccess instead of trusting this one.
+     */
+    private function store_rules_state( $file )
+    {
+        update_option(
+            self::RULES_STATE_OPTION,
+            array(
+                'abspath'     => ABSPATH,
+                'file'        => $file,
+                'fingerprint' => $this->htaccess_fingerprint($file),
+            ),
+            true
+        );
+    }
+
+    /**
+     * Apply the current rewrite rules after a plugin update without waiting for an administrator.
+     * Runs on wp_loaded (front end, admin, cron, AJAX, REST). Steady state: one autoloaded option read
+     * and one stat per request. The state is stored only after the rule has been verified in
+     * .htaccess; a failed attempt is retried at most once an hour.
+     */
+    public function maybe_upgrade_rewrite_rules()
+    {
+        $state = get_option(self::RULES_STATE_OPTION);
+        if (is_array($state) && isset($state['abspath'], $state['file'], $state['fingerprint'])
+            && ABSPATH === $state['abspath'] && $state['fingerprint'] === $this->htaccess_fingerprint($state['file']) ) {
+            return; // .htaccess unchanged since the rule was last verified.
+        }
+        if (defined('WP_CLI') && WP_CLI ) {
+            return; // server type is unknown on the command line; the next HTTP request handles it.
+        }
+        if (get_transient(self::RULES_RETRY_TRANSIENT) ) {
+            return; // a previous attempt could not write .htaccess; wait before trying again.
+        }
+
+        if (! function_exists('get_home_path') ) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+        }
+        if (! function_exists('save_mod_rewrite_rules') ) {
+            require_once ABSPATH . 'wp-admin/includes/misc.php';
+        }
+        $file = get_home_path() . '.htaccess';
+
+        global $is_apache, $wp_rewrite;
+        if (is_multisite() || ! $is_apache || ! $wp_rewrite->using_permalinks() ) {
+            // Nothing can be written automatically here: WordPress core writes no .htaccess on
+            // multisite or non-Apache servers, and emits no rules without pretty permalinks.
+            $this->store_rules_state($file);
+            return;
+        }
+
+        if ($this->htaccess_has_current_rule($file) ) {
+            $this->store_rules_state($file); // changed by something else but still carries the current rule: nothing to write.
+            return;
+        }
+
+        $wp_rewrite->flush_rules(false);     // regenerate the rewrite_rules option.
+        $written = save_mod_rewrite_rules(); // rewrites only the WordPress block, under flock(); false when not writable.
+
+        if (true === $written && $this->htaccess_has_current_rule($file) ) {
+            $this->store_rules_state($file);
+            delete_transient(self::RULES_RETRY_TRANSIENT);
+            return;
+        }
+
+        set_transient(self::RULES_RETRY_TRANSIENT, 1, HOUR_IN_SECONDS);
+    }
+
+    /**
+     * Read .htaccess and confirm the current protected-folder rule is present.
+     */
+    private function htaccess_has_current_rule( $file )
+    {
+        if (! is_readable($file) ) {
+            return false;
+        }
+
+        return false !== strpos((string) file_get_contents($file), '/_pda' . self::PDA_RULE_PATTERN);
+    }
+
+    /**
+     * Servers the plugin cannot configure (nginx, IIS, others): tell the administrator once per
+     * RULES_VERSION that the rule changed and must be copied from the settings page.
+     */
+    public function rules_update_admin_notice()
+    {
+        global $is_apache;
+        if ($is_apache || is_multisite() || ! current_user_can('manage_options') ) {
+            return;
+        }
+        if (self::RULES_VERSION === get_option(self::RULES_NOTICE_OPTION) ) {
+            return;
+        }
+        $settings = admin_url('admin.php?page=wp_pda_options&tab=general'); // General tab: the nginx / IIS rule block is the first section.
+        $dismiss  = wp_nonce_url(add_query_arg('pda_dismiss_rules_notice', '1'), 'pda_dismiss_rules_notice');
+        ?>
+        <div class="notice notice-info">
+            <p><b><?php esc_html_e('Prevent Direct Access: Important Security Update for Nginx and IIS Sites', 'prevent-direct-access'); ?></b></p>
+            <p><?php esc_html_e("We've updated the rewrite rules for protected files to strengthen file security and improve protection.", 'prevent-direct-access'); ?></p>
+            <p><?php
+                printf(
+                    /* translators: %s: link to the Prevent Direct Access settings page */
+                    esc_html__('If your website runs on an Nginx or IIS server, please update your server configuration with the latest rules available on the %s, then reload your web server to apply the updates.', 'prevent-direct-access'),
+                    '<a href="' . esc_url($settings) . '">' . esc_html__('Prevent Direct Access settings page', 'prevent-direct-access') . '</a>'
+                );
+            ?></p>
+            <p><?php esc_html_e('These updated rules are required to ensure your protected files are properly secured using the latest protection mechanisms.', 'prevent-direct-access'); ?></p>
+            <p><a href="<?php echo esc_url($dismiss); ?>"><?php esc_html_e('Dismiss this notice', 'prevent-direct-access'); ?></a></p>
+        </div>
+        <?php
+    }
+
+    /**
+     * Store the dismissal per RULES_VERSION, so the notice returns when the rules change again.
+     */
+    public function handle_dismiss_rules_notice()
+    {
+        if (empty($_GET['pda_dismiss_rules_notice']) || ! current_user_can('manage_options') ) {
+            return;
+        }
+        check_admin_referer('pda_dismiss_rules_notice');
+        update_option(self::RULES_NOTICE_OPTION, self::RULES_VERSION, false);
+        wp_safe_redirect(remove_query_arg(array( 'pda_dismiss_rules_notice', '_wpnonce' )));
+        exit;
     }
 
     /**
@@ -397,7 +565,7 @@ class Pda_Admin
         // eg. RewriteRule wp-content/uploads(/[a-zA-Z_\-\s0-9\.]+)+\.([a-zA-Z0-9]+)$ index.php?pre_dir_acc_61co625547=$1&is_direct_access=true&file_type=$2 [QSA,L]
         $upload_dir_url = str_replace("https", "http", wp_upload_dir()['baseurl']);
         $site_url       = str_replace("https", "http", site_url());
-        $newRule        .= "RewriteRule " . str_replace(trailingslashit($site_url), '', $upload_dir_url) . "/_pda" . "(\/[A-Za-z0-9_@.\/&+-]+)+\.([A-Za-z0-9_@.\/&+-]+)$ " . $directAccessPath;
+        $newRule        .= "RewriteRule " . str_replace(trailingslashit($site_url), '', $upload_dir_url) . "/_pda" . self::PDA_RULE_PATTERN . ' ' . $directAccessPath;
         $newRule        .= "# Prevent Direct Access Rewrite Rules End" . PHP_EOL;
 
         $hot_linking_rules = $this->generate_hot_linking_rules();
@@ -744,6 +912,7 @@ class Pda_Admin
      */
     public static function plugin_uninstall()
     {
+        self::remove_rules_options();
         if (get_option('pda_is_licensed') ) {
             return;
         }
@@ -1348,7 +1517,6 @@ class Pda_Admin
     }
 }
 $pda_admin = new Pda_Admin();
-
 
 /* Plugin Analytics Data */
 function wpfolio_pda_analytics_load() {
