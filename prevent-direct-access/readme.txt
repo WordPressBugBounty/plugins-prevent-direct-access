@@ -3,8 +3,8 @@ Contributors: gaupoit, rexhoang, wpdafiles, buildwps
 Tags: folder protection, protection, downloads, uploads, copy protection
 Requires at least: 4.7
 Requires PHP: 7.0
-Tested up to: 7.1.5
-Stable tag: 2.8.9.3
+Tested up to: 7.2
+Stable tag: 2.8.9.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -159,8 +159,13 @@ The Lite version of this plugin only supports Apache, Nginx, and IIS single site
 
 == Changelog ==
 
+= 2.8.9.4 Dec 21, 2026 =
+* [BugFix] Fixed an issue where Apache rewrite rules were not updated when a plugin update was triggered by a cron job running via WP-CLI or PHP-CGI.
+* [Improvement] Automatically updates rewrite rules on the next web request for affected sites, without requiring users to re-save Permalink settings.
+* [BugFix] Fixed an issue that could expose protected media information in anonymous REST API responses.
+
 = 2.8.9.3 Dec 07, 2026 =
-* [Security] Fixed unauthorized access to protected files with non-ASCII (Unicode) characters in their filenames by updating the rewrite rules for Apache, nginx and IIS.
+* [Security] Fixed unauthorized access to protected files with non-ASCII (Unicode) characters in their filenames by updating the rewrite rules for Apache, nginx and IIS. (Issue discovered and reported by Abdullah Saeed Al Qaboos.) 
 * [Security] Strengthened file path validation to prevent unauthorized access to protected files.
 * [BugFix] Fixed an issue where protected file paths were not fully validated before file access.
 * [Improvement] Automatically updates the Apache rewrite rule when required after a plugin update. nginx and IIS administrators are notified when manual server configuration changes are required.

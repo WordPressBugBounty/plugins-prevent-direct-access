@@ -3,7 +3,7 @@
 Plugin Name: Prevent Direct Access
 Plugin URI: https://preventdirectaccess.com
 Description: Prevent Direct Access provides a simple solution to prevent Google and AI bot indexing as well as the public from accessing your files without permission. This plugin is required for our Gold version to work properly.
-Version: 2.8.9.3
+Version: 2.8.9.4
 Author: BWPS
 Author URI: https://preventdirectaccess.com
 Tags: files, management
@@ -25,7 +25,7 @@ define('PDA_DOWNLOAD_PAGE', 'https://preventdirectaccess.com/pricing/?utm_source
 define('PDA_SIDEBAR_API', 'https://preventdirectaccess.com/wp-json/pda-fss/v1/content');
 define('PDA_PRICING_PAGE', 'https://preventdirectaccess.com/pricing/?utm_source=user-website&utm_medium=%s&utm_campaign=%s');
 define('PDA_TEXTDOMAIN', 'prevent-direct-access');
-define('PDAF_VERSION', '2.8.9.3');
+define('PDAF_VERSION', '2.8.9.4');
 define('PDA_LITE_BASE_URL', plugin_dir_url(__FILE__));
 define('PDA_LITE_BASE_DIR', plugin_dir_path(__FILE__));
 define('PDA_LITE_PLUGIN_BASE_NAME', plugin_basename( __FILE__ ) );
@@ -85,6 +85,10 @@ class Pda_Admin
         add_filter('mod_rewrite_rules', array( $this, 'htaccess_contents' ));
         // TODO: Hide protected file later.
         add_filter('pre_get_posts', array($this, 'hide_posts_media_by_other'));
+
+        // Hide protected attachments from the core REST media endpoints for logged-out requests (Gold absent or unlicensed only).
+        require_once plugin_dir_path(__FILE__) . 'includes/rest-media-guard.php';
+        PDA_Lite_REST_Media_Guard::maybe_register();
 
         $this->identifyFeatures();
         add_action('admin_enqueue_scripts', array( $Pda_JS_Loader, 'admin_load_js' ));
@@ -313,23 +317,15 @@ class Pda_Admin
             add_option('updated_htaccess_success', true);
         }
     }
-
-    /**
-     * Bump RULES_VERSION only when the generated server rules change. The routine below makes sure the
-     * Apache .htaccess carries the current protected-folder rule without waiting for an administrator.
-     */
-    const RULES_VERSION         = '2.8.9.3';
+    
+    const RULES_VERSION         = '2.8.9.4';
     const RULES_STATE_OPTION    = 'pda_free_rules_state';
     const RULES_RETRY_TRANSIENT = 'pda_free_rules_retry';
     const RULES_NOTICE_OPTION   = 'pda_free_rules_notice_dismissed';
     const PDA_RULE_PATTERN      = '(\/.+)\.([^.\/]+)$';
 
-    /**
-     * Fingerprint of the .htaccess file: rules version, modification time and size. Any change to the
-     * file (this plugin, another plugin, an older PDA version after a rollback, a restored backup)
-     * changes it and triggers a new verification. Plugin file timestamps play no part, so deployments
-     * that preserve or normalise timestamps cannot skip a required rule update.
-     */
+    const RULES_STATE_FORMAT    = 2;
+    
     private function htaccess_fingerprint( $file )
     {
         clearstatcache(true, $file);
@@ -352,26 +348,22 @@ class Pda_Admin
                 'abspath'     => ABSPATH,
                 'file'        => $file,
                 'fingerprint' => $this->htaccess_fingerprint($file),
+                'format'      => self::RULES_STATE_FORMAT,
             ),
             true
         );
     }
-
-    /**
-     * Apply the current rewrite rules after a plugin update without waiting for an administrator.
-     * Runs on wp_loaded (front end, admin, cron, AJAX, REST). Steady state: one autoloaded option read
-     * and one stat per request. The state is stored only after the rule has been verified in
-     * .htaccess; a failed attempt is retried at most once an hour.
-     */
+    
     public function maybe_upgrade_rewrite_rules()
     {
+        if (! $this->is_http_request() ) {
+            return; 
+        }
         $state = get_option(self::RULES_STATE_OPTION);
         if (is_array($state) && isset($state['abspath'], $state['file'], $state['fingerprint'])
+            && isset($state['format']) && self::RULES_STATE_FORMAT === $state['format']
             && ABSPATH === $state['abspath'] && $state['fingerprint'] === $this->htaccess_fingerprint($state['file']) ) {
             return; // .htaccess unchanged since the rule was last verified.
-        }
-        if (defined('WP_CLI') && WP_CLI ) {
-            return; // server type is unknown on the command line; the next HTTP request handles it.
         }
         if (get_transient(self::RULES_RETRY_TRANSIENT) ) {
             return; // a previous attempt could not write .htaccess; wait before trying again.
@@ -387,20 +379,17 @@ class Pda_Admin
 
         global $is_apache, $wp_rewrite;
         if (is_multisite() || ! $is_apache || ! $wp_rewrite->using_permalinks() ) {
-            // Nothing can be written automatically here: WordPress core writes no .htaccess on
-            // multisite or non-Apache servers, and emits no rules without pretty permalinks.
             $this->store_rules_state($file);
             return;
         }
 
         if ($this->htaccess_has_current_rule($file) ) {
-            $this->store_rules_state($file); // changed by something else but still carries the current rule: nothing to write.
+            $this->store_rules_state($file); 
             return;
         }
 
-        $wp_rewrite->flush_rules(false);     // regenerate the rewrite_rules option.
-        $written = save_mod_rewrite_rules(); // rewrites only the WordPress block, under flock(); false when not writable.
-
+        $wp_rewrite->flush_rules(false);     
+        $written = save_mod_rewrite_rules(); 
         if (true === $written && $this->htaccess_has_current_rule($file) ) {
             $this->store_rules_state($file);
             delete_transient(self::RULES_RETRY_TRANSIENT);
@@ -409,10 +398,19 @@ class Pda_Admin
 
         set_transient(self::RULES_RETRY_TRANSIENT, 1, HOUR_IN_SECONDS);
     }
+   
+    private function is_http_request()
+    {
+        if (defined('WP_CLI') && WP_CLI ) {
+            return false;
+        }
+        if ('cli' === PHP_SAPI ) {
+            return false;
+        }
 
-    /**
-     * Read .htaccess and confirm the current protected-folder rule is present.
-     */
+        return isset($_SERVER['REQUEST_METHOD']);
+    }
+    
     private function htaccess_has_current_rule( $file )
     {
         if (! is_readable($file) ) {
@@ -422,10 +420,6 @@ class Pda_Admin
         return false !== strpos((string) file_get_contents($file), '/_pda' . self::PDA_RULE_PATTERN);
     }
 
-    /**
-     * Servers the plugin cannot configure (nginx, IIS, others): tell the administrator once per
-     * RULES_VERSION that the rule changed and must be copied from the settings page.
-     */
     public function rules_update_admin_notice()
     {
         global $is_apache;
@@ -435,7 +429,7 @@ class Pda_Admin
         if (self::RULES_VERSION === get_option(self::RULES_NOTICE_OPTION) ) {
             return;
         }
-        $settings = admin_url('admin.php?page=wp_pda_options&tab=general'); // General tab: the nginx / IIS rule block is the first section.
+        $settings = admin_url('admin.php?page=wp_pda_options&tab=general'); 
         $dismiss  = wp_nonce_url(add_query_arg('pda_dismiss_rules_notice', '1'), 'pda_dismiss_rules_notice');
         ?>
         <div class="notice notice-info">
@@ -519,14 +513,12 @@ class Pda_Admin
         $str_ip_lock = $pda_settings_ip['ip_lock'];
         $arr_ip_lock = explode(";", $str_ip_lock);
         if ($arr_ip_lock[0] != null ) {
-            // $newRule = "ORDER ALLOW,DENY". PHP_EOL;
             $ip = array( '*.*.*.*', '*.*.*', '*.*', '*' );
             for ( $i = 0; $i < count($arr_ip_lock); $i ++ ) {
                 // $newRule .= "DENY FROM ".str_replace($ip, '', $arr_ip_lock[$i]). PHP_EOL;
                 $new_rule .= "RewriteCond %{REMOTE_ADDR} !^" . str_replace($ip, '', $arr_ip_lock[ $i ]) . PHP_EOL;
             }
-
-            // $newRule .= "ALLOW FROM ALL". PHP_EOL;
+            
             return $new_rule;
         }
 
@@ -542,27 +534,21 @@ class Pda_Admin
      */
     public function htaccess_contents( $rules )
     {
-        // If we don't check condition, when Gold enters license and flush the rules. It will run this function and add the Free rules.
         if (get_option('pda_is_licensed') && defined('PDA_GOLD_V3_VERSION') ) {
             return $rules;
         }
-
-        // eg. index.php?pre_dir_acc_61co625547=$1 [R=301,L]
+       
         $configs              = Pda_Helper::get_plugin_configs();
         $endpoint             = $configs['endpoint'];
         $downloadFileRedirect = str_replace(trailingslashit(site_url()), '', 'index.php') . "?{$endpoint}=$1 [L]" . PHP_EOL;
-
-        // $newRule .= "RewriteCond %{REMOTE_HOST} !^192.168.1.2$" . PHP_EOL;
+        
         $newRule = $this->get_ip_lock();
         $newRule .= "# Prevent Direct Access Rewrite Rules" . PHP_EOL;
         $newRule .= "RewriteRule private/([a-zA-Z0-9]+)$ " . $downloadFileRedirect;
         $newRule .= "RewriteCond %{REQUEST_FILENAME} -s" . PHP_EOL;
-        // Security: do not exempt crawler User-Agents from the protection gate. The
-        // User-Agent header is attacker-controlled, so exempting it let anyone
-        // download protected files by spoofing a crawler (CWE-862).
-
+        
         $directAccessPath = str_replace(trailingslashit(site_url()), '', 'index.php') . "?{$endpoint}=$1&is_direct_access=true&file_type=$2 [QSA,L]" . PHP_EOL;
-        // eg. RewriteRule wp-content/uploads(/[a-zA-Z_\-\s0-9\.]+)+\.([a-zA-Z0-9]+)$ index.php?pre_dir_acc_61co625547=$1&is_direct_access=true&file_type=$2 [QSA,L]
+       
         $upload_dir_url = str_replace("https", "http", wp_upload_dir()['baseurl']);
         $site_url       = str_replace("https", "http", site_url());
         $newRule        .= "RewriteRule " . str_replace(trailingslashit($site_url), '', $upload_dir_url) . "/_pda" . self::PDA_RULE_PATTERN . ' ' . $directAccessPath;
@@ -575,13 +561,7 @@ class Pda_Admin
 
         return $newRule . $rules . $option_index . PHP_EOL;
     }
-
-    /**
-     * Generate image hot linking rules for htaccess file follow feature "Prevent Image Hotlinking" in setting page
-     * If enable feature "Prevent Image Hotlinking" => write rules
-     *
-     * @return string
-     */
+    
     private function generate_hot_linking_rules()
     {
         $pda_settings     = get_option(PDA_Lite_Constants::OPTION_NAME);
